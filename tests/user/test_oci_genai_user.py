@@ -1,3 +1,4 @@
+import json
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -229,6 +230,41 @@ def test_chat_no_reasoning_content(mock_client_class, test_genai_user):
     assert response.status_code == 200
     assert response.reasoning_tokens == 0
     assert response.generated_text == "Hello world"
+
+
+@patch("genai_bench.user.oci_genai_user.GenerativeAiInferenceClient")
+def test_chat_without_streamed_text_records_success(mock_client_class, test_genai_user):
+    """Usage without streamed text events is a success, not a 500.
+
+    The parser falls back to end_time for time_at_first_token, so the request
+    has no decode interval. Computing its metrics must not raise.
+    """
+    usage_msg = '{"usage": {"totalTokens": 12, "promptTokens": 5}}'
+    events = _events('{"finishReason": "stop"}', usage_msg)
+    request = UserChatRequest(
+        model="nvidia.nemotron",
+        prompt="Hello",
+        num_prefill_tokens=5,
+        additional_request_params={
+            "compartmentId": "ocid1.compartment.oc1..example",
+            "servingType": "ON_DEMAND",
+        },
+        max_tokens=10,
+    )
+
+    user_response = _run_chat_test(mock_client_class, test_genai_user, events, request)
+
+    assert user_response.status_code == 200
+    assert user_response.tokens_received == 7
+    send_message = test_genai_user.environment.runner.send_message
+    send_message.assert_called_once()
+    message_type, payload = send_message.call_args[0]
+    assert message_type == "request_metrics"
+    metrics = json.loads(payload)
+    assert metrics["error_code"] is None
+    assert metrics["num_output_tokens"] == 7
+    assert metrics["output_latency"] == 0
+    assert metrics["output_inference_speed"] == 0
 
 
 @patch("genai_bench.user.oci_genai_user.GenerativeAiInferenceClient")

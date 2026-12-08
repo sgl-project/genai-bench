@@ -68,6 +68,36 @@ def test_request_level_metrics_calculation_with_reasoning_tokens():
     assert request_metrics_collector.metrics.num_reasoning_tokens == 5
 
 
+def test_request_level_metrics_calculation_without_decode_interval():
+    """A chat response whose tokens all arrived at the end has no decode time.
+
+    Non-streaming parsers and streaming parsers that never saw a first token set
+    time_at_first_token to end_time, which leaves output_latency at 0.
+    """
+    mock_response = MagicMock(spec=UserChatResponse)
+    mock_response.status_code = 200
+    mock_response.generated_text = "and and and and"
+    mock_response.tokens_received = 4
+    mock_response.time_at_first_token = 1722986741
+    mock_response.start_time = 1722986631
+    mock_response.end_time = 1722986741
+    mock_response.num_prefill_tokens = 10
+    mock_response.reasoning_tokens = None
+
+    request_metrics_collector = RequestMetricsCollector()
+    request_metrics_collector.calculate_metrics(mock_response)
+
+    metrics = request_metrics_collector.metrics
+    assert metrics.ttft == 110
+    assert metrics.e2e_latency == 110
+    assert metrics.num_output_tokens == 4
+    assert metrics.output_latency == 0
+    assert metrics.tpot == 0
+    assert metrics.output_inference_speed == 0
+    assert metrics.output_throughput == 0
+    assert AggregatedMetricsCollector.filter_metrics(metrics) is False
+
+
 def test_request_level_metrics_calculation_with_embeddings_response():
     mock_response = MagicMock(spec=UserResponse)
     mock_response.status_code = 200
