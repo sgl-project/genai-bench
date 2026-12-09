@@ -5,7 +5,7 @@ from locust.event import EventHook
 import json
 import logging
 import os
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -305,6 +305,130 @@ def test_filter_warmup_and_cooldown_metrics(aggregated_metrics_collector):
     assert aggregated_metrics.stats.output_throughput["mean"] == pytest.approx(11.111)
     # Check metadata calculations
     assert aggregated_metrics.num_requests == 10
+
+
+def _make_throughput_metrics(n):
+    return [
+        RequestLevelMetrics(
+            ttft=0.1,
+            tpot=0.2,
+            e2e_latency=1.0,
+            output_latency=0.9,
+            input_throughput=20.0,
+            output_throughput=11.111,
+            num_input_tokens=20,
+            num_output_tokens=100,
+            output_inference_speed=5,
+            total_tokens=120,
+            num_reasoning_tokens=0,
+        )
+        for _ in range(n)
+    ]
+
+
+def _add_at(collector, metrics, arrival_times):
+    with patch(
+        "genai_bench.metrics.aggregated_metrics_collector.time.monotonic",
+        side_effect=arrival_times,
+    ):
+        for metric in metrics:
+            collector.add_single_request_metrics(metric)
+
+
+def test_throughput_uses_steady_state_window_with_warmup_and_cooldown(
+    aggregated_metrics_collector,
+):
+    # 10 requests complete at t=1..10 in a run spanning [0, 12].
+    _add_at(
+        aggregated_metrics_collector,
+        _make_throughput_metrics(10),
+        [float(t) for t in range(1, 11)],
+    )
+
+    aggregated_metrics_collector.aggregate_metrics_data(0.0, 12.0, 0.2, 0.2)
+    aggregated_metrics = aggregated_metrics_collector.aggregated_metrics
+
+    # Requests 3..8 are kept (6 requests); they complete in (t=2, t=8].
+    assert aggregated_metrics.stats.num_output_tokens.sum == 600
+    assert aggregated_metrics.run_duration == pytest.approx(12.0)
+    assert aggregated_metrics.mean_output_throughput_tokens_per_s == pytest.approx(
+        600 / 6.0
+    )
+    assert aggregated_metrics.mean_input_throughput_tokens_per_s == pytest.approx(
+        120 / 6.0
+    )
+    assert aggregated_metrics.mean_total_tokens_throughput_tokens_per_s == (
+        pytest.approx(720 / 6.0)
+    )
+
+
+def test_throughput_window_with_warmup_only(aggregated_metrics_collector):
+    _add_at(
+        aggregated_metrics_collector,
+        _make_throughput_metrics(10),
+        [float(t) for t in range(1, 11)],
+    )
+
+    aggregated_metrics_collector.aggregate_metrics_data(0.0, 12.0, 0.2, 0.0)
+    aggregated_metrics = aggregated_metrics_collector.aggregated_metrics
+
+    # 8 kept requests, window runs from the last warmup completion to end_time.
+    assert aggregated_metrics.mean_output_throughput_tokens_per_s == pytest.approx(
+        800 / 10.0
+    )
+
+
+def test_throughput_window_with_cooldown_only(aggregated_metrics_collector):
+    _add_at(
+        aggregated_metrics_collector,
+        _make_throughput_metrics(10),
+        [float(t) for t in range(1, 11)],
+    )
+
+    aggregated_metrics_collector.aggregate_metrics_data(0.0, 12.0, 0.0, 0.2)
+    aggregated_metrics = aggregated_metrics_collector.aggregated_metrics
+
+    # 8 kept requests, window runs from start_time to the last kept completion.
+    assert aggregated_metrics.mean_output_throughput_tokens_per_s == pytest.approx(
+        800 / 8.0
+    )
+
+
+def test_throughput_uses_run_duration_without_filtering(
+    aggregated_metrics_collector,
+):
+    _add_at(
+        aggregated_metrics_collector,
+        _make_throughput_metrics(10),
+        [float(t) for t in range(1, 11)],
+    )
+
+    aggregated_metrics_collector.aggregate_metrics_data(0.0, 12.0, 0.0, 0.0)
+    aggregated_metrics = aggregated_metrics_collector.aggregated_metrics
+
+    assert aggregated_metrics.mean_output_throughput_tokens_per_s == pytest.approx(
+        1000 / 12.0
+    )
+
+
+def test_throughput_falls_back_to_run_duration_for_empty_window(
+    aggregated_metrics_collector,
+):
+    # All requests arrive at the same instant, so the filtered window is empty.
+    _add_at(aggregated_metrics_collector, _make_throughput_metrics(10), [5.0] * 10)
+
+    aggregated_metrics_collector.aggregate_metrics_data(0.0, 12.0, 0.2, 0.2)
+    aggregated_metrics = aggregated_metrics_collector.aggregated_metrics
+
+    assert aggregated_metrics.mean_output_throughput_tokens_per_s == pytest.approx(
+        600 / 12.0
+    )
+
+
+def test_clear_resets_arrival_times(aggregated_metrics_collector):
+    _add_at(aggregated_metrics_collector, _make_throughput_metrics(2), [1.0, 2.0])
+    aggregated_metrics_collector.clear()
+    assert aggregated_metrics_collector._request_arrival_times == []
 
 
 def test_save_metrics(aggregated_metrics_collector, tmp_path):
