@@ -5,7 +5,7 @@ from locust.event import EventHook
 import json
 import logging
 import os
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -327,12 +327,9 @@ def _make_throughput_metrics(n):
 
 
 def _add_at(collector, metrics, arrival_times):
-    with patch(
-        "genai_bench.metrics.aggregated_metrics_collector.time.monotonic",
-        side_effect=arrival_times,
-    ):
-        for metric in metrics:
-            collector.add_single_request_metrics(metric)
+    for metric in metrics:
+        collector.add_single_request_metrics(metric)
+    collector._request_arrival_times = list(arrival_times)
 
 
 def test_throughput_uses_steady_state_window_with_warmup_and_cooldown(
@@ -360,6 +357,9 @@ def test_throughput_uses_steady_state_window_with_warmup_and_cooldown(
     assert aggregated_metrics.mean_total_tokens_throughput_tokens_per_s == (
         pytest.approx(720 / 6.0)
     )
+    assert aggregated_metrics.throughput_window_duration == pytest.approx(6.0)
+    # requests_per_second uses the same 6 requests and the same window.
+    assert aggregated_metrics.requests_per_second == pytest.approx(6 / 6.0)
 
 
 def test_throughput_window_with_warmup_only(aggregated_metrics_collector):
@@ -409,6 +409,8 @@ def test_throughput_uses_run_duration_without_filtering(
     assert aggregated_metrics.mean_output_throughput_tokens_per_s == pytest.approx(
         1000 / 12.0
     )
+    assert aggregated_metrics.throughput_window_duration == pytest.approx(12.0)
+    assert aggregated_metrics.requests_per_second == pytest.approx(10 / 12.0)
 
 
 def test_throughput_falls_back_to_run_duration_for_empty_window(
@@ -422,6 +424,46 @@ def test_throughput_falls_back_to_run_duration_for_empty_window(
 
     assert aggregated_metrics.mean_output_throughput_tokens_per_s == pytest.approx(
         600 / 12.0
+    )
+
+
+def test_requests_per_second_skips_errors_in_window(aggregated_metrics_collector):
+    metrics = _make_throughput_metrics(10)
+    metrics[4] = RequestLevelMetrics(error_code=500, error_message="boom")
+    _add_at(
+        aggregated_metrics_collector,
+        metrics,
+        [float(t) for t in range(1, 11)],
+    )
+
+    aggregated_metrics_collector.aggregate_metrics_data(0.0, 12.0, 0.2, 0.2)
+    aggregated_metrics = aggregated_metrics_collector.aggregated_metrics
+
+    # Requests 3..8 are kept, one of them errored: 5 completed over (t=2, t=8].
+    assert aggregated_metrics.num_completed_requests == 9
+    assert aggregated_metrics.throughput_window_duration == pytest.approx(6.0)
+    assert aggregated_metrics.requests_per_second == pytest.approx(5 / 6.0)
+    assert aggregated_metrics.mean_output_throughput_tokens_per_s == pytest.approx(
+        500 / 6.0
+    )
+
+
+def test_throughput_window_is_saved_in_aggregated_metrics(
+    aggregated_metrics_collector,
+):
+    _add_at(
+        aggregated_metrics_collector,
+        _make_throughput_metrics(10),
+        [float(t) for t in range(1, 11)],
+    )
+
+    aggregated_metrics_collector.aggregate_metrics_data(0.0, 12.0, 0.2, 0.2)
+    dumped = aggregated_metrics_collector.aggregated_metrics.model_dump()
+
+    assert dumped["throughput_window_duration"] == pytest.approx(6.0)
+    assert dumped["mean_output_throughput_tokens_per_s"] == pytest.approx(
+        dumped["stats"]["num_output_tokens"]["sum"]
+        / dumped["throughput_window_duration"]
     )
 
 

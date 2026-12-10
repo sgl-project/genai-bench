@@ -239,6 +239,7 @@ class AggregatedMetricsCollector:
         throughput_duration = self._get_throughput_duration(
             start_time, end_time, warmup_number, cooldown_number
         )
+        self.aggregated_metrics.throughput_window_duration = throughput_duration
 
         # Handle None values safely
         num_output_tokens_sum = self.aggregated_metrics.stats.num_output_tokens.sum or 0
@@ -275,13 +276,18 @@ class AggregatedMetricsCollector:
                 f"check logs from genai-bench and server!"
             )
 
-        # Calculate requests per minute
+        # Calculate requests per second over the same requests and window as
+        # the token throughputs, so both describe the same steady state.
+        num_requests = len(self.all_request_metrics)
+        num_kept_completed_requests = sum(
+            1
+            for i, metrics in enumerate(self.all_request_metrics)
+            if not metrics.error_code
+            and warmup_number <= i < num_requests - cooldown_number
+        )
         self.aggregated_metrics.requests_per_second = (
-            (
-                self.aggregated_metrics.num_completed_requests
-                / self.aggregated_metrics.run_duration
-            )
-            if self.aggregated_metrics.run_duration > 0
+            num_kept_completed_requests / throughput_duration
+            if throughput_duration > 0
             else 0
         )
         self.aggregated_metrics.num_requests = (
