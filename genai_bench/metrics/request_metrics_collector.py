@@ -88,9 +88,9 @@ class RequestMetricsCollector:
                 self.metrics.num_output_tokens - 1
             )
             # output_latency is 0 when every token arrived with the end of the
-            # response, e.g. a non-streaming response or a stream whose first
-            # token was never seen, so no decode interval was measured. Report 0
-            # like output_throughput below instead of dividing by zero.
+            # response, e.g. a non-streaming response, so no decode interval
+            # was measured. Report 0 like output_throughput below instead of
+            # dividing by zero.
             self.metrics.output_inference_speed = (
                 1 / self.metrics.tpot if self.metrics.tpot else 0
             )
