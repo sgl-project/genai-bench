@@ -1,3 +1,4 @@
+import json
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -8,7 +9,11 @@ from oci.generative_ai_inference.models import (
     OnDemandServingMode,
 )
 
-from genai_bench.protocol import UserChatRequest, UserEmbeddingRequest
+from genai_bench.protocol import (
+    UserChatRequest,
+    UserChatResponse,
+    UserEmbeddingRequest,
+)
 from genai_bench.user.oci_genai_user import OCIGenAIUser
 
 
@@ -229,6 +234,42 @@ def test_chat_no_reasoning_content(mock_client_class, test_genai_user):
     assert response.status_code == 200
     assert response.reasoning_tokens == 0
     assert response.generated_text == "Hello world"
+
+
+@patch("genai_bench.user.oci_genai_user.GenerativeAiInferenceClient")
+def test_chat_without_streamed_text_returns_error(mock_client_class, test_genai_user):
+    """Usage without any recognised text event is reported as an error.
+
+    No first token was seen, so the request was not measured; it must not be
+    recorded as a success with ttft == e2e_latency.
+    """
+    usage_msg = '{"usage": {"totalTokens": 12, "promptTokens": 5}}'
+    events = _events('{"finishReason": "stop"}', usage_msg)
+    request = UserChatRequest(
+        model="nvidia.nemotron",
+        prompt="Hello",
+        num_prefill_tokens=5,
+        additional_request_params={
+            "compartmentId": "ocid1.compartment.oc1..example",
+            "servingType": "ON_DEMAND",
+        },
+        max_tokens=10,
+    )
+
+    user_response = _run_chat_test(mock_client_class, test_genai_user, events, request)
+
+    assert user_response.status_code == 500
+    assert not isinstance(user_response, UserChatResponse)
+    assert "no streamed text event was recognised" in user_response.error_message
+    assert "7 output tokens" in user_response.error_message
+    send_message = test_genai_user.environment.runner.send_message
+    send_message.assert_called_once()
+    message_type, payload = send_message.call_args[0]
+    assert message_type == "request_metrics"
+    metrics = json.loads(payload)
+    assert metrics["error_code"] == 500
+    assert metrics["ttft"] is None
+    assert metrics["output_inference_speed"] is None
 
 
 @patch("genai_bench.user.oci_genai_user.GenerativeAiInferenceClient")

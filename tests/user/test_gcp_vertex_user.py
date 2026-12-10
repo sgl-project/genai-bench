@@ -276,6 +276,38 @@ class TestGCPVertexUser:
         assert body["parameters"]["topK"] == 40
 
     @patch("requests.post")
+    def test_chat_palm_model_records_metrics(self, mock_post, vertex_user):
+        """A PaLM response has no decode interval but is still recorded."""
+        vertex_user.on_start()
+        vertex_user.config.model = "text-bison"
+
+        mock_response = MagicMock()
+        mock_response.status_code = 200
+        mock_response.json.return_value = {
+            "predictions": [{"content": "PaLM response"}]
+        }
+        mock_post.return_value = mock_response
+
+        request = UserChatRequest(
+            prompt="Test prompt",
+            model="text-bison",
+            max_tokens=100,
+            num_prefill_tokens=10,
+            additional_request_params={},
+        )
+        vertex_user.sample = MagicMock(return_value=request)
+
+        vertex_user.chat()
+
+        send_message = vertex_user.environment.runner.send_message
+        send_message.assert_called_once()
+        metrics = json.loads(send_message.call_args[0][1])
+        assert metrics["error_code"] is None
+        assert metrics["num_output_tokens"] == 50
+        assert metrics["output_latency"] == 0
+        assert metrics["output_inference_speed"] == 0
+
+    @patch("requests.post")
     def test_chat_non_streaming(self, mock_post, vertex_user):
         """Test chat with non-streaming response."""
         # Setup

@@ -348,6 +348,23 @@ class OCIGenAIUser(BaseUser):
             f"End Time: {end_time}\n"
         )
 
+        # Usage reports output tokens but none of the streamed events was
+        # recognised as text, so the request was not measured. Report an error
+        # instead of a success whose TTFT equals its end-to-end latency.
+        if time_at_first_token is None and tokens_received > 0:
+            error_message = (
+                f"Usage reports {tokens_received} output tokens but no streamed "
+                f"text event was recognised, so the request could not be "
+                f"measured. Last event: {previous_data}, finish reason: "
+                f"{finish_reason}"
+            )
+            logger.warning(error_message)
+            return UserResponse(
+                status_code=500,
+                error_message=error_message,
+                num_prefill_tokens=num_prefill_tokens,
+            )
+
         # Ensure time_at_first_token is never None (fallback to end_time)
         if time_at_first_token is None:
             time_at_first_token = end_time

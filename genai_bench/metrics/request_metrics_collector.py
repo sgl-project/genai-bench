@@ -87,7 +87,13 @@ class RequestMetricsCollector:
             self.metrics.tpot = self.metrics.output_latency / (
                 self.metrics.num_output_tokens - 1
             )
-            self.metrics.output_inference_speed = 1 / self.metrics.tpot
+            # output_latency is 0 when every token arrived with the end of the
+            # response, e.g. a non-streaming response, so no decode interval
+            # was measured. Report 0 like output_throughput below instead of
+            # dividing by zero.
+            self.metrics.output_inference_speed = (
+                1 / self.metrics.tpot if self.metrics.tpot else 0
+            )
             self.metrics.output_throughput = (
                 (self.metrics.num_output_tokens - 1) / self.metrics.output_latency
                 if self.metrics.output_latency
