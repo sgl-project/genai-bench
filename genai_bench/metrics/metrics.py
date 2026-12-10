@@ -149,6 +149,14 @@ class AggregatedMetrics(BaseModel):
     )
 
     run_duration: float = Field(0.0, description="Run duration in seconds.")
+    throughput_window_duration: float = Field(
+        0.0,
+        description="Length in seconds of the window the token throughputs and "
+        "requests_per_second are computed over: from the completion of the last "
+        "warmup request (or the run start) to the completion of the last kept "
+        "request (or the run end). Equals run_duration without warmup/cooldown "
+        "filtering.",
+    )
     mean_output_throughput_tokens_per_s: float = Field(
         0.0,
         description="The mean of output tokens throughput across all requests "
@@ -165,7 +173,10 @@ class AggregatedMetrics(BaseModel):
         "in tokens/s",
     )
     requests_per_second: float = Field(
-        0.0, description="The average number of completed requests per second"
+        0.0,
+        description="The average number of completed requests per second, "
+        "counting the requests kept after warmup/cooldown filtering over "
+        "throughput_window_duration",
     )
     error_codes_frequency: Dict[int, int] = Field(
         default_factory=dict, description="Frequency of error codes"

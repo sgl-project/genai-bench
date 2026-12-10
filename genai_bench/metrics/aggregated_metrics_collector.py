@@ -28,6 +28,8 @@ class AggregatedMetricsCollector:
     def __init__(self):
         self.aggregated_metrics: AggregatedMetrics = AggregatedMetrics()
         self.all_request_metrics: List[RequestLevelMetrics] = []
+        # Monotonic time at which each entry of all_request_metrics was added
+        self._request_arrival_times: List[float] = []
         self._live_metrics_data: LiveMetricsData = {
             "ttft": [],
             "input_throughput": [],
@@ -45,6 +47,7 @@ class AggregatedMetricsCollector:
 
         # Store individual request metrics
         self.all_request_metrics.append(metrics)
+        self._request_arrival_times.append(time.monotonic())
 
         # Track error codes frequency directly
         if metrics.error_code:
@@ -230,21 +233,29 @@ class AggregatedMetricsCollector:
         # Calculate additional metadata based on aggregated data
         self.aggregated_metrics.run_duration = end_time - start_time
 
+        # The token sums above only cover the requests kept after warmup and
+        # cooldown filtering, so divide them by the window in which those
+        # requests completed instead of the full run duration.
+        throughput_duration = self._get_throughput_duration(
+            start_time, end_time, warmup_number, cooldown_number
+        )
+        self.aggregated_metrics.throughput_window_duration = throughput_duration
+
         # Handle None values safely
         num_output_tokens_sum = self.aggregated_metrics.stats.num_output_tokens.sum or 0
         num_input_tokens_sum = self.aggregated_metrics.stats.num_input_tokens.sum or 0
         total_tokens_sum = self.aggregated_metrics.stats.total_tokens.sum or 0
 
         self.aggregated_metrics.mean_output_throughput_tokens_per_s = (
-            num_output_tokens_sum / self.aggregated_metrics.run_duration
+            num_output_tokens_sum / throughput_duration
         )
 
         self.aggregated_metrics.mean_input_throughput_tokens_per_s = (
-            num_input_tokens_sum / self.aggregated_metrics.run_duration
+            num_input_tokens_sum / throughput_duration
         )
 
         self.aggregated_metrics.mean_total_tokens_throughput_tokens_per_s = (
-            total_tokens_sum / self.aggregated_metrics.run_duration
+            total_tokens_sum / throughput_duration
         )
 
         # Calculate error rate
@@ -265,19 +276,62 @@ class AggregatedMetricsCollector:
                 f"check logs from genai-bench and server!"
             )
 
-        # Calculate requests per minute
+        # Calculate requests per second over the same requests and window as
+        # the token throughputs, so both describe the same steady state.
+        num_requests = len(self.all_request_metrics)
+        num_kept_completed_requests = sum(
+            1
+            for i, metrics in enumerate(self.all_request_metrics)
+            if not metrics.error_code
+            and warmup_number <= i < num_requests - cooldown_number
+        )
         self.aggregated_metrics.requests_per_second = (
-            (
-                self.aggregated_metrics.num_completed_requests
-                / self.aggregated_metrics.run_duration
-            )
-            if self.aggregated_metrics.run_duration > 0
+            num_kept_completed_requests / throughput_duration
+            if throughput_duration > 0
             else 0
         )
         self.aggregated_metrics.num_requests = (
             self.aggregated_metrics.num_completed_requests
             + self.aggregated_metrics.num_error_requests
         )
+
+    def _get_throughput_duration(
+        self,
+        start_time: float,
+        end_time: float,
+        warmup_number: int,
+        cooldown_number: int,
+    ) -> float:
+        """
+        Returns the time window in which the requests kept after warmup and
+        cooldown filtering completed.
+
+        The window starts when the last warmup request completed (or at
+        start_time without warmup) and ends when the last kept request
+        completed (or at end_time without cooldown). Falls back to the full
+        run duration when no filtering applies or the window is not usable.
+        """
+        run_duration = end_time - start_time
+        num_requests = len(self.all_request_metrics)
+        if (
+            (warmup_number == 0 and cooldown_number == 0)
+            or len(self._request_arrival_times) != num_requests
+            or warmup_number + cooldown_number >= num_requests
+        ):
+            return run_duration
+
+        window_start = (
+            self._request_arrival_times[warmup_number - 1]
+            if warmup_number > 0
+            else start_time
+        )
+        window_end = (
+            self._request_arrival_times[num_requests - cooldown_number - 1]
+            if cooldown_number > 0
+            else end_time
+        )
+        window = window_end - window_start
+        return window if window > 0 else run_duration
 
     def set_run_metadata(
         self,
@@ -304,6 +358,7 @@ class AggregatedMetricsCollector:
         """Clear the metrics to prepare for the next experiment run."""
         self.aggregated_metrics = AggregatedMetrics()
         self.all_request_metrics = []
+        self._request_arrival_times = []
         self._live_metrics_data = {
             "ttft": [],
             "input_throughput": [],
