@@ -1,12 +1,15 @@
 from locust import HttpUser
 
-from typing import Dict
+from typing import Any, Dict
 
 from genai_bench.logging import init_logger
 from genai_bench.metrics.request_metrics_collector import RequestMetricsCollector
 from genai_bench.protocol import UserRequest, UserResponse
 
 logger = init_logger(__name__)
+
+UNKNOWN_STREAM_ERROR_CODE = -1
+UNKNOWN_STREAM_ERROR_MESSAGE = "Unknown error, please check server logs"
 
 
 class BaseUser(HttpUser):
@@ -23,6 +26,43 @@ class BaseUser(HttpUser):
     @classmethod
     def is_task_supported(cls, task: str) -> bool:
         return task in cls.supported_tasks
+
+    @staticmethod
+    def parse_stream_error(error: Any) -> UserResponse:
+        """
+        Builds an error UserResponse from the ``error`` field of a streamed chunk.
+
+        Servers report errors that happen after the 200 response in different
+        shapes: vLLM and SGLang send an integer ``code``, OpenAI and Azure
+        OpenAI send a string ``code`` such as ``"rate_limit_exceeded"`` or
+        ``null``, and some servers send the error as a plain string. Only a
+        numeric code is used as the status code, anything else maps to
+        UNKNOWN_STREAM_ERROR_CODE so the failed request is still recorded.
+
+        Args:
+            error (Any): The value of the ``error`` field of the chunk.
+
+        Returns:
+            UserResponse: A response object describing the error.
+        """
+        if isinstance(error, dict):
+            code = error.get("code")
+            message = error.get("message")
+        else:
+            code = None
+            message = error
+
+        if isinstance(code, int) and not isinstance(code, bool):
+            status_code = code
+        elif isinstance(code, str) and code.strip().isdigit():
+            status_code = int(code)
+        else:
+            status_code = UNKNOWN_STREAM_ERROR_CODE
+
+        return UserResponse(
+            status_code=status_code,
+            error_message=str(message) if message else UNKNOWN_STREAM_ERROR_MESSAGE,
+        )
 
     def sample(self) -> UserRequest:
         if not (
