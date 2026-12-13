@@ -115,3 +115,37 @@ class TestBaseUser:
         request_stats = mock_environment.runner.stats.get("/test-endpoint", "POST")
 
         assert request_stats.num_failures == 1
+
+
+@pytest.mark.parametrize(
+    "error, expected_status, expected_message",
+    [
+        # vLLM and SGLang send the HTTP status as an integer code.
+        ({"message": "bad request", "code": 400}, 400, "bad request"),
+        # Azure OpenAI can send the status as a numeric string.
+        ({"message": "too many requests", "code": "429"}, 429, "too many requests"),
+        # OpenAI sends a string code or null.
+        (
+            {"message": "slow down", "code": "rate_limit_exceeded"},
+            -1,
+            "slow down",
+        ),
+        (
+            {"message": "server error", "type": "server_error", "code": None},
+            -1,
+            "server error",
+        ),
+        ({"message": "no code"}, -1, "no code"),
+        ({"code": True}, -1, ""),
+        ({}, -1, ""),
+        # Some servers send the error as a plain string.
+        ("Input validation error", -1, "Input validation error"),
+    ],
+)
+def test_parse_stream_error(error, expected_status, expected_message):
+    response = BaseUser.parse_stream_error(error)
+
+    assert response.status_code == expected_status
+    assert response.error_message == (
+        expected_message or "Unknown error, please check server logs"
+    )

@@ -1813,3 +1813,50 @@ def test_send_request_rerank_response_no_usage(mock_post, mock_openai_user):
     # Should use the provided num_prefill_tokens when no usage info
     assert user_response.num_prefill_tokens == 15
     mock_post.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    "error_chunk, expected_status",
+    [
+        (
+            b'data: {"error":{"message":"Rate limit reached","type":"requests",'
+            b'"param":null,"code":"rate_limit_exceeded"}}',
+            -1,
+        ),
+        (
+            b'data: {"error":{"message":"The server had an error","type":'
+            b'"server_error","param":null,"code":null}}',
+            -1,
+        ),
+        (b'data: {"error":"Request failed during generation"}', -1),
+        (b'data: {"error":{"message":"Bad request","code":400}}', 400),
+    ],
+    ids=["string_code", "null_code", "string_error", "int_code"],
+)
+@patch("genai_bench.user.openai_user.requests.post")
+def test_chat_stream_error_is_recorded(
+    mock_post, mock_openai_user, error_chunk, expected_status
+):
+    """An error sent after the 200 response is recorded as a failed request."""
+    mock_openai_user.on_start()
+    mock_openai_user.sample = lambda: UserChatRequest(
+        model="gpt-3",
+        prompt="Hello",
+        num_prefill_tokens=5,
+        additional_request_params={},
+        max_tokens=10,
+    )
+    response_mock = MagicMock()
+    response_mock.status_code = 200
+    response_mock.iter_lines.return_value = [
+        b'data: {"choices":[{"delta":{"content":"Hi"},"finish_reason":null}]}',
+        error_chunk,
+    ]
+    mock_post.return_value = response_mock
+
+    mock_openai_user.chat()
+
+    request_event = mock_openai_user.environment.events.request.fire
+    request_event.assert_called_once()
+    assert f"status {expected_status}" in request_event.call_args.kwargs["exception"]
+    mock_openai_user.environment.runner.send_message.assert_called_once()
